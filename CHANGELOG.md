@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Prune rate-limit buckets without copying live entries.
 - Streamline async permit handoff and skip metric timing when no observer is attached.
 - Lead with the PyPI installation command.
 - Document task scope join semantics and scheduler capacity.

@@ -522,11 +522,15 @@ class _BaseKeyedRateLimiter(ABC, Generic[K, R]):
             self._entries.pop(key, None)
 
     def _prune_at(self, now: float) -> int:
-        before = len(self._entries)
-        for key, entry in tuple(self._entries.items()):
+        entries = self._entries
+        expired: list[K] = []
+        for key, entry in entries.items():
             self._refill(entry, now)
-            self._prune(key, entry)
-        return before - len(self._entries)
+            if entry.waiters == 0 and entry.tokens >= self._burst:
+                expired.append(key)
+        for key in expired:
+            del entries[key]
+        return len(expired)
 
     def _available_at(self, key: K, now: float) -> float:
         entry = self._entries.get(key)
