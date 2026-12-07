@@ -323,7 +323,12 @@ class AsyncSingleFlight(Generic[K]):
 
 @dataclass(slots=True)
 class _RateEntry(_TokenBucket):
-    signals: set[asyncio.Event] | None = None
+    signals: set[asyncio.Future[None]] | None = None
+
+
+def _signal_rate_waiter(waiter: asyncio.Future[None]) -> None:
+    if not waiter.done():
+        waiter.set_result(None)
 
 
 class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
@@ -383,12 +388,14 @@ class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
                         )
                     return
                 delay = (1.0 - entry.tokens) * self._period / self._rate
-                changed = asyncio.Event()
+                changed: asyncio.Future[None] = loop.create_future()
                 entry.signals.add(changed)
                 try:
-                    await asyncio.wait_for(changed.wait(), timeout=delay)
-                except asyncio.TimeoutError:
-                    pass
+                    timer = loop.call_later(delay, _signal_rate_waiter, changed)
+                    try:
+                        await changed
+                    finally:
+                        timer.cancel()
                 finally:
                     entry.signals.discard(changed)
         finally:
@@ -401,8 +408,8 @@ class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
         self._closed = True
         for entry in self._entries.values():
             if entry.signals:
-                for signal in tuple(entry.signals):
-                    signal.set()
+                for signal in entry.signals:
+                    _signal_rate_waiter(signal)
         await self._waiters.wait()
         for key, entry in tuple(self._entries.items()):
             self._prune(key, entry)

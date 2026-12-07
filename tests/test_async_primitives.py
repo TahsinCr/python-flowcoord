@@ -446,7 +446,7 @@ class AsyncPrimitiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(limiter.try_acquire("key"))
         self.assertEqual(entry.tokens, 1.0)
         for signal in tuple(entry.signals or ()):
-            signal.set()
+            signal.set_result(None)
 
         await asyncio.wait_for(waiter, timeout=0.1)
         self.assertEqual(entry.tokens, 0.0)
