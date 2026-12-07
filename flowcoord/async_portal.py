@@ -236,11 +236,13 @@ class AsyncLoopPortal:
                 self._futures.add(future)
                 try:
                     loop.call_soon_threadsafe(submission.schedule)
-                except RuntimeError as error:
+                except BaseException as error:
                     self._futures.discard(future)
-                    raise AsyncLoopPortalClosedError(
-                        "AsyncLoopPortal event loop is not accepting work"
-                    ) from error
+                    if isinstance(error, RuntimeError):
+                        raise AsyncLoopPortalClosedError(
+                            "AsyncLoopPortal event loop is not accepting work"
+                        ) from error
+                    raise
         except BaseException:
             if not callable(operation):
                 close_awaitable(operation)
@@ -259,7 +261,12 @@ class AsyncLoopPortal:
             if not callable(operation):
                 close_awaitable(operation)
             raise RuntimeError("AsyncLoopPortal.call cannot block its own event-loop thread")
-        timeout = validate_nonnegative_timeout(timeout, name="portal call timeout")
+        try:
+            timeout = validate_nonnegative_timeout(timeout, name="portal call timeout")
+        except ValueError:
+            if not callable(operation):
+                close_awaitable(operation)
+            raise
         future = self.submit(operation, *args, **kwargs)
         try:
             return future.result(timeout=timeout)
@@ -302,7 +309,13 @@ class AsyncLoopPortal:
             raise RuntimeError("AsyncLoopPortal.close cannot block its own event-loop thread")
         timeout = validate_nonnegative_timeout(timeout, name="portal close timeout")
         end = None if timeout is None else time.monotonic() + timeout
-        with self._close_lock:
+        if end is None:
+            self._close_lock.acquire()
+        elif not self._close_lock.acquire(
+            timeout=min(max(0.0, end - time.monotonic()), threading.TIMEOUT_MAX)
+        ):
+            raise TimeoutError("Another AsyncLoopPortal close is still running")
+        try:
             with self._lock:
                 if self._closed:
                     return
@@ -394,6 +407,8 @@ class AsyncLoopPortal:
                 self._closing = False
                 self._loop = None
                 self._thread = None
+        finally:
+            self._close_lock.release()
 
     def __enter__(self) -> AsyncLoopPortal:
         return self.start()

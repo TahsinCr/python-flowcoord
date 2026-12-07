@@ -14,6 +14,40 @@ from flowcoord.errors import AsyncLoopPortalClosedError
 
 
 class ThreadBridgeTests(unittest.TestCase):
+    def test_close_timeout_includes_waiting_for_another_close(self):
+        portal = AsyncLoopPortal().start()
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                with portal._close_lock:
+                    closing = pool.submit(portal.close, 0)
+                    done, _ = concurrent.futures.wait([closing], timeout=1)
+                    self.assertIn(
+                        closing, done, "close ignored its timeout while waiting for the lock"
+                    )
+                    with self.assertRaisesRegex(TimeoutError, "Another AsyncLoopPortal close"):
+                        closing.result()
+            self.assertTrue(portal.running)
+        finally:
+            portal.close(timeout=2)
+
+    def test_invalid_timeout_closes_unsubmitted_coroutine(self):
+        coroutine = asyncio.sleep(0)
+        try:
+            with self.assertRaises(ValueError):
+                AsyncLoopPortal().call(coroutine, timeout=True)
+            self.assertIsNone(coroutine.cr_frame)
+        finally:
+            coroutine.close()
+
+    def test_failed_enqueue_releases_admission(self):
+        with AsyncLoopPortal(max_pending=1) as portal:
+            coroutine = asyncio.sleep(0)
+            with patch.object(portal._loop, "call_soon_threadsafe", side_effect=MemoryError):
+                with self.assertRaises(MemoryError):
+                    portal.submit(coroutine)
+            self.assertIsNone(coroutine.cr_frame)
+            self.assertEqual(portal.call(asyncio.sleep, 0, result=42, timeout=2), 42)
+
     def test_cancelled_future_keeps_capacity_until_portal_task_finishes(self):
         started, cancelled, finished = (threading.Event() for _ in range(3))
         release = asyncio.Event()
