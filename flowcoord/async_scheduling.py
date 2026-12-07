@@ -78,9 +78,7 @@ class AsyncScheduler:
         self._completed = self._failed = self._cancelled = 0
 
     def _bind_loop(self) -> asyncio.AbstractEventLoop:
-        loop = bind_running_loop(self._loop, "AsyncScheduler")
-        self._loop = loop
-        return loop
+        return bind_running_loop(self, "AsyncScheduler")
 
     def _track(self, coroutine: Any, name: str) -> AsyncScheduledHandle:
         try:

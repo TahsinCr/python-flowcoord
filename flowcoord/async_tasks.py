@@ -83,9 +83,7 @@ class AsyncTaskScope:
         self._cancelled = 0
 
     def _bind_loop(self) -> asyncio.AbstractEventLoop:
-        loop = bind_running_loop(self._loop, "AsyncTaskScope")
-        self._loop = loop
-        return loop
+        return bind_running_loop(self, "AsyncTaskScope")
 
     @property
     def closed(self) -> bool:
@@ -281,9 +279,7 @@ class AsyncLatestTaskCoordinator(Generic[K]):
         self._discarded = 0
 
     def _bind_loop(self) -> asyncio.AbstractEventLoop:
-        loop = bind_running_loop(self._loop, "AsyncLatestTaskCoordinator")
-        self._loop = loop
-        return loop
+        return bind_running_loop(self, "AsyncLatestTaskCoordinator")
 
     def submit(
         self,

@@ -14,6 +14,7 @@
 
 ### Fixed
 
+- Claim the first event loop atomically across loop-owned coordination primitives.
 - Measure cooldown expiry and entry capacity when a block acquires the registry lock.
 - Correct the bilingual guides for async permits, retry deadlines, and periodic scheduling.
 

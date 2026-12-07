@@ -75,9 +75,7 @@ class AsyncKeyedConcurrencyLimiter(Generic[K]):
         self._closed = False
 
     def _bind_loop(self) -> asyncio.AbstractEventLoop:
-        loop = bind_running_loop(self._loop, "AsyncKeyedConcurrencyLimiter")
-        self._loop = loop
-        return loop
+        return bind_running_loop(self, "AsyncKeyedConcurrencyLimiter")
 
     def _entry(self, key: K) -> _ConcurrencyEntry:
         entry = self._entries.get(key)
@@ -238,9 +236,7 @@ class AsyncSingleFlight(Generic[K]):
         self._close_task: asyncio.Task[None] | None = None
 
     def _bind_loop(self) -> asyncio.AbstractEventLoop:
-        loop = bind_running_loop(self._loop, "AsyncSingleFlight")
-        self._loop = loop
-        return loop
+        return bind_running_loop(self, "AsyncSingleFlight")
 
     async def run(self, key: K, factory: Callable[[], Awaitable[T]]) -> T:
         """Join the active operation; cancelling one waiter leaves shared work running."""
@@ -352,9 +348,7 @@ class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
         return _RateEntry(self._burst, now)
 
     def _bind_loop(self) -> asyncio.AbstractEventLoop:
-        loop = bind_running_loop(self._loop, "AsyncKeyedRateLimiter")
-        self._loop = loop
-        return loop
+        return bind_running_loop(self, "AsyncKeyedRateLimiter")
 
     async def acquire(self, key: K) -> None:
         loop = self._bind_loop()

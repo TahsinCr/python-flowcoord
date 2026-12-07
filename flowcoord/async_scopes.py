@@ -19,7 +19,7 @@ class AsyncResourceScope(_BaseResourceScope):
         self._cleanup: asyncio.Task[list[BaseException]] | None = None
 
     def _bind_loop(self) -> None:
-        self._loop = bind_running_loop(self._loop, "AsyncResourceScope")
+        bind_running_loop(self, "AsyncResourceScope")
 
     @property
     def closed(self) -> bool:

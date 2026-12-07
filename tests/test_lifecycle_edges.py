@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from _support import _AsyncValueMixin, _reject_task_creation
@@ -16,6 +17,33 @@ from flowcoord.observability import OperationStats
 
 
 class AsyncCoordinationEdgeTests(unittest.IsolatedAsyncioTestCase, _AsyncValueMixin):
+    def test_first_loop_claim_rejects_a_concurrent_loop(self):
+        both_read = threading.Barrier(2, timeout=3)
+        reader = threading.local()
+
+        class RacingScope(AsyncTaskScope):
+            def __getattribute__(self, name):
+                value = super().__getattribute__(name)
+                if name == "_loop" and not getattr(reader, "seen", False):
+                    reader.seen = True
+                    both_read.wait()
+                return value
+
+        scope = RacingScope()
+
+        async def bind():
+            try:
+                scope._bind_loop()
+            except RuntimeError as error:
+                return str(error)
+            return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(lambda: asyncio.run(bind())) for _ in range(2)]
+            outcomes = [attempt.result(timeout=5) for attempt in attempts]
+
+        self.assertCountEqual(outcomes, [None, "AsyncTaskScope belongs to a different event loop"])
+
     async def test_task_scope_releases_capacity_after_cancellation(self):
         async with AsyncTaskScope(max_pending=1) as scope:
             handle = scope.start(asyncio.sleep(60))

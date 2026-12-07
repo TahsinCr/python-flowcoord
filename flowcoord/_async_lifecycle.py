@@ -2,12 +2,18 @@
 
 import asyncio
 import inspect
+import threading
 from collections.abc import Awaitable, Coroutine
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from ._compatibility import BaseExceptionGroup
 
 T = TypeVar("T")
+_loop_binding_lock = threading.Lock()
+
+
+class _LoopOwner(Protocol):
+    _loop: asyncio.AbstractEventLoop | None
 
 
 def create_task_safely(
@@ -36,13 +42,18 @@ def ensure_future_safely(operation: Awaitable[T]) -> asyncio.Future[T]:
         raise
 
 
-def bind_running_loop(
-    current: asyncio.AbstractEventLoop | None, owner: str
-) -> asyncio.AbstractEventLoop:
+def bind_running_loop(owner: _LoopOwner, name: str) -> asyncio.AbstractEventLoop:
     """Bind to the active loop or reject use from another loop."""
     loop = asyncio.get_running_loop()
-    if current is not None and current is not loop:
-        raise RuntimeError(f"{owner} belongs to a different event loop")
+    current = owner._loop
+    if current is None:
+        with _loop_binding_lock:
+            current = owner._loop
+            if current is None:
+                owner._loop = loop
+                return loop
+    if current is not loop:
+        raise RuntimeError(f"{name} belongs to a different event loop")
     return loop
 
 
