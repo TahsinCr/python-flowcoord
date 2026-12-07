@@ -2,7 +2,7 @@
 
 # 06 · FlowCoord API Başvuru Kartı
 
-Bu sayfa `flowcoord` (`v1.0.0`) paketinden dışa aktarılan tüm public sınıfları, istatistik veri sınıflarını, metotları ve istisnaları özetler.
+Bu sayfa `flowcoord` (`v1.1.0`) paketinden dışa aktarılan tüm public sınıfları, istatistik veri sınıflarını, metotları ve istisnaları özetler.
 
 Kurulu paketin sürümüne `flowcoord.__version__` ile erişebilirsin.
 

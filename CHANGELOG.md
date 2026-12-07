@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [v1.1.0] - 2026-12-07
+
 ### Added
 
 - Run C coverage, GCC static analysis, and AddressSanitizer/UBSan checks in CI.

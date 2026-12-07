@@ -2,7 +2,7 @@
 
 # 06 · FlowCoord API Reference
 
-Complete reference for the public API in `flowcoord` (`v1.0.0`).
+Complete reference for the public API in `flowcoord` (`v1.1.0`).
 
 The installed package exposes its version as `flowcoord.__version__`.
 
