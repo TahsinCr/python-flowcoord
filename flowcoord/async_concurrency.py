@@ -26,35 +26,64 @@ T = TypeVar("T")
 class _ConcurrencyEntry:
     active: int = 0
     waiters: dict[asyncio.Future[None], None] = field(default_factory=dict)
-    users: int = 0
+
+
+class _WaiterDrain:
+    """Track pending acquisitions independently of their caller tasks."""
+
+    __slots__ = ("count", "_idle")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._idle: asyncio.Event | None = None
+
+    def finish(self) -> None:
+        self.count -= 1
+        if self.count == 0 and self._idle is not None:
+            self._idle.set()
+
+    async def wait(self) -> None:
+        if self.count:
+            if self._idle is None:
+                self._idle = asyncio.Event()
+            await finish_cleanup(self._idle.wait())
 
 
 class _Permit:
+    __slots__ = ("_limiter", "_key", "_held")
+
     def __init__(self, limiter: AsyncKeyedConcurrencyLimiter[Any], key: Hashable) -> None:
         self._limiter = limiter
         self._key = key
-        self._entered = False
+        self._held: bool | None = False
 
     async def __aenter__(self) -> None:
-        if self._entered:
+        if self._held is not False:
             raise RuntimeError("A keyed concurrency permit can only be entered once")
-        started = asyncio.get_running_loop().time()
+        limiter = self._limiter
+        self._held = None
+        started = asyncio.get_running_loop().time() if limiter._observer is not None else None
         try:
-            await self._limiter._acquire(self._key)
-        except asyncio.CancelledError:
-            self._limiter._record("cancelled", asyncio.get_running_loop().time() - started)
+            await limiter._acquire(self._key)
+        except BaseException as error:
+            self._held = False
+            if started is not None and isinstance(error, (Exception, asyncio.CancelledError)):
+                status = "cancelled" if isinstance(error, asyncio.CancelledError) else "error"
+                limiter._record(status, asyncio.get_running_loop().time() - started)
             raise
-        except Exception:
-            self._limiter._record("error", asyncio.get_running_loop().time() - started)
-            raise
-        self._limiter._record("success", asyncio.get_running_loop().time() - started)
-        self._entered = True
-        return None
+        if started is not None:
+            try:
+                limiter._record("success", asyncio.get_running_loop().time() - started)
+            except BaseException:
+                self._held = False
+                limiter._release(self._key)
+                raise
+        self._held = True
 
     async def __aexit__(self, *_args: object) -> None:
-        if self._entered:
-            self._entered = False
+        if self._held is True:
             self._limiter._release(self._key)
+            self._held = False
 
 
 class AsyncKeyedConcurrencyLimiter(Generic[K]):
@@ -70,8 +99,7 @@ class AsyncKeyedConcurrencyLimiter(Generic[K]):
         self._observer = observer
         self._loop: asyncio.AbstractEventLoop | None = None
         self._entries: dict[K, _ConcurrencyEntry] = {}
-        self._waiter_tasks: set[asyncio.Task[Any]] = set()
-        self._total_waiters = 0
+        self._waiters = _WaiterDrain()
         self._closed = False
 
     def _bind_loop(self) -> asyncio.AbstractEventLoop:
@@ -94,7 +122,7 @@ class AsyncKeyedConcurrencyLimiter(Generic[K]):
                 "keyed_concurrency.acquire",
                 status=status,
                 elapsed=elapsed,
-                queue_depth=self._total_waiters,
+                queue_depth=self._waiters.count,
             )
 
     async def _acquire(self, key: K) -> None:
@@ -102,49 +130,26 @@ class AsyncKeyedConcurrencyLimiter(Generic[K]):
         if self._closed:
             raise RuntimeError("AsyncKeyedConcurrencyLimiter is closed")
         entry = self._entry(key)
-        entry.users += 1
-        acquired = False
-        waiter: asyncio.Future[None] | None = None
-        task = asyncio.current_task()
-        if task is not None:
-            self._waiter_tasks.add(task)
+        if entry.active < self._limit and not entry.waiters:
+            entry.active += 1
+            return
+
+        waiter: asyncio.Future[None] = loop.create_future()
+        entry.waiters[waiter] = None
+        self._waiters.count += 1
         try:
+            # Release only signals the FIFO head. New acquisitions cannot bypass it.
+            await waiter
             if self._closed:
                 raise RuntimeError("AsyncKeyedConcurrencyLimiter is closed")
-            if entry.active < self._limit and not entry.waiters:
-                entry.active += 1
-                acquired = True
-            else:
-                waiter = loop.create_future()
-                entry.waiters[waiter] = None
-                self._total_waiters += 1
-                self._wake_waiters(entry)
-                while True:
-                    if self._closed:
-                        raise RuntimeError("AsyncKeyedConcurrencyLimiter is closed")
-                    if next(iter(entry.waiters)) is waiter and entry.active < self._limit:
-                        entry.waiters.pop(waiter)
-                        self._total_waiters -= 1
-                        waiter = None
-                        entry.active += 1
-                        acquired = True
-                        self._wake_waiters(entry)
-                        break
-                    await asyncio.shield(waiter)
+            entry.active += 1
         finally:
-            if waiter is not None:
-                is_first = next(iter(entry.waiters)) is waiter
-                entry.waiters.pop(waiter)
-                self._total_waiters -= 1
-                if not waiter.done():
-                    waiter.cancel()
-                if is_first:
-                    self._wake_waiters(entry)
-            if task is not None:
-                self._waiter_tasks.discard(task)
-            if not acquired:
-                entry.users -= 1
-                self._prune(key, entry)
+            is_first = next(iter(entry.waiters)) is waiter
+            del entry.waiters[waiter]
+            self._waiters.finish()
+            if is_first and not self._closed:
+                self._wake_waiters(entry)
+            self._prune(key, entry)
 
     def _wake_waiters(self, entry: _ConcurrencyEntry) -> None:
         if not entry.waiters:
@@ -164,12 +169,11 @@ class AsyncKeyedConcurrencyLimiter(Generic[K]):
         if entry is None or entry.active == 0:
             raise RuntimeError("No active permit exists for this key")
         entry.active -= 1
-        entry.users -= 1
         self._wake_waiters(entry)
         self._prune(key, entry)
 
     def _prune(self, key: K, entry: _ConcurrencyEntry) -> None:
-        if entry.users == 0 and entry.active == 0 and not entry.waiters:
+        if entry.active == 0 and not entry.waiters:
             self._entries.pop(key, None)
 
     def acquire_nowait(self, key: K) -> bool:
@@ -179,10 +183,8 @@ class AsyncKeyedConcurrencyLimiter(Generic[K]):
             return False
         entry = self._entry(key)
         if entry.active >= self._limit or entry.waiters:
-            self._prune(key, entry)
             return False
         entry.active += 1
-        entry.users += 1
         return True
 
     async def release(self, key: K) -> None:
@@ -194,7 +196,7 @@ class AsyncKeyedConcurrencyLimiter(Generic[K]):
         return KeyedConcurrencyStats(
             len(self._entries),
             sum(entry.active for entry in self._entries.values()),
-            sum(len(entry.waiters) for entry in self._entries.values()),
+            self._waiters.count,
             self._closed,
         )
 
@@ -210,13 +212,9 @@ class AsyncKeyedConcurrencyLimiter(Generic[K]):
     async def aclose(self) -> None:
         self._bind_loop()
         self._closed = True
-        for entry in tuple(self._entries.values()):
+        for entry in self._entries.values():
             self._wake_waiters(entry)
-        for key, entry in tuple(self._entries.items()):
-            self._prune(key, entry)
-        waiters = tuple(task for task in self._waiter_tasks if task is not asyncio.current_task())
-        if waiters:
-            await finish_cleanup(asyncio.gather(*waiters, return_exceptions=True))
+        await self._waiters.wait()
 
 
 @dataclass(slots=True)
@@ -342,7 +340,7 @@ class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
     ) -> None:
         super().__init__(rate, period, burst, max_keys=max_keys, observer=observer)
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._waiter_tasks: set[asyncio.Task[Any]] = set()
+        self._waiters = _WaiterDrain()
 
     def _new_bucket(self, now: float) -> _RateEntry:
         return _RateEntry(self._burst, now)
@@ -366,12 +364,10 @@ class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
                 )
             return
         entry.waiters += 1
-        task = asyncio.current_task()
-        if task is not None:
-            self._waiter_tasks.add(task)
-        if entry.signals is None:
-            entry.signals = set()
+        self._waiters.count += 1
         try:
+            if entry.signals is None:
+                entry.signals = set()
             while True:
                 if self._closed:
                     raise RuntimeError("AsyncKeyedRateLimiter is closed")
@@ -397,8 +393,7 @@ class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
                     entry.signals.discard(changed)
         finally:
             entry.waiters -= 1
-            if task is not None:
-                self._waiter_tasks.discard(task)
+            self._waiters.finish()
             self._prune(key, entry)
 
     async def aclose(self) -> None:
@@ -408,9 +403,7 @@ class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
             if entry.signals:
                 for signal in tuple(entry.signals):
                     signal.set()
-        waiters = tuple(task for task in self._waiter_tasks if task is not asyncio.current_task())
-        if waiters:
-            await finish_cleanup(asyncio.gather(*waiters, return_exceptions=True))
+        await self._waiters.wait()
         for key, entry in tuple(self._entries.items()):
             self._prune(key, entry)
 
@@ -427,4 +420,4 @@ class AsyncKeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
 
     def stats(self) -> KeyedRateStats:
         self._bind_loop()
-        return self._stats()
+        return KeyedRateStats(len(self._entries), self._waiters.count, self._closed)

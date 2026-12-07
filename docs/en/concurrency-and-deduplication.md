@@ -32,7 +32,7 @@ Enforces an independent concurrent permit cap (`max_concurrency`) per hashable k
 - Use `with limiter.acquire(key, timeout=...)` in threaded code or `async with limiter.acquire(key)` in asyncio. In Python 3.11+, wrap the async context in `asyncio.timeout(...)` to bound the whole block, including the protected work.
 - `acquire_nowait(key)` returns a boolean in both variants. If it succeeds, pair it with `release(key)` or `await release(key)` in a `finally` block.
 - Inspect live counts via `stats()` and `key_stats(key)`.
-- `close()` / `await aclose()` rejects further waiting cleanly.
+- `close()` / `await aclose()` rejects new acquisitions and wakes blocked acquisitions. Async close waits for those acquisitions to leave the limiter before returning. Their caller tasks can keep running.
 
 ```python
 from flowcoord import KeyedConcurrencyLimiter
@@ -55,6 +55,7 @@ When you need to limit **requests over time** rather than concurrent slots, use 
   - Refills continuously at `rate / period` tokens per second up to `burst` (defaults to `rate`).
   - **`max_keys` memory guard:** Prevents random/adversarial keys from growing memory unboundedly. When full, expired/full-refilled buckets are pruned (`prune()`); if still saturated, new unknown keys are rejected.
 - `try_acquire(key) -> bool` attempts immediate acquisition; `acquire(key, timeout=...)` / `await acquire(key)` waits until enough tokens accrue.
+- `await aclose()` wakes blocked async acquisitions and waits for them to leave the limiter. Caller tasks remain free to continue after handling the closure error.
 
 [Back to top](#table-of-contents)
 

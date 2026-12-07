@@ -188,33 +188,29 @@ class AsyncPrimitiveTests(unittest.IsolatedAsyncioTestCase):
         await limiter.aclose()
 
     async def test_cancelling_one_keyed_waiter_does_not_cancel_other_waiters(self):
-        limiter = AsyncKeyedConcurrencyLimiter[str](1)
-        entered = asyncio.Event()
-        release = asyncio.Event()
-        acquired = asyncio.Event()
+        for signalled in (False, True):
+            with self.subTest(signalled=signalled):
+                limiter = AsyncKeyedConcurrencyLimiter[str](1)
+                self.assertTrue(limiter.acquire_nowait("same"))
 
-        async def hold():
-            async with limiter.acquire("same"):
-                entered.set()
-                await release.wait()
+                async def wait_for_slot():
+                    async with limiter.acquire("same"):
+                        return limiter.key_stats("same").active
 
-        async def wait_for_slot():
-            async with limiter.acquire("same"):
-                acquired.set()
-
-        owner = asyncio.create_task(hold())
-        await entered.wait()
-        cancelled = asyncio.create_task(wait_for_slot())
-        survivor = asyncio.create_task(wait_for_slot())
-        await asyncio.sleep(0)
-        cancelled.cancel()
-        with self.assertRaises(asyncio.CancelledError):
-            await cancelled
-        release.set()
-        await owner
-        await asyncio.wait_for(survivor, timeout=1)
-        self.assertTrue(acquired.is_set())
-        await limiter.aclose()
+                cancelled = asyncio.create_task(wait_for_slot())
+                survivor = asyncio.create_task(wait_for_slot())
+                await asyncio.sleep(0)
+                self.assertEqual(limiter.stats().waiters, 2)
+                if signalled:
+                    await limiter.release("same")
+                cancelled.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await cancelled
+                if not signalled:
+                    await limiter.release("same")
+                self.assertEqual(await asyncio.wait_for(survivor, timeout=1), 1)
+                self.assertEqual(limiter.stats().keys, 0)
+                await limiter.aclose()
 
     async def test_keyed_concurrency_close_wakes_waiters_without_losing_active_permit(self):
         limiter = AsyncKeyedConcurrencyLimiter[str](1)

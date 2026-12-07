@@ -9,11 +9,13 @@
 
 ### Changed
 
+- Streamline async permit handoff and skip metric timing when no observer is attached.
 - Lead with the PyPI installation command.
 - Document task scope join semantics and scheduler capacity.
 
 ### Fixed
 
+- Drain pending async limiter acquisitions without waiting for caller tasks, and keep permits consistent after concurrent entry or observer failure.
 - Claim the first event loop atomically across loop-owned coordination primitives.
 - Measure cooldown expiry and entry capacity when a block acquires the registry lock.
 - Correct the bilingual guides for async permits, retry deadlines, and periodic scheduling.

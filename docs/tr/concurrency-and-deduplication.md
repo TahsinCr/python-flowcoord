@@ -32,7 +32,7 @@ Her anahtar için eşzamanlı aktif işlem sayısını (`max_concurrency`) bağ�
 - Thread tabanlı kodda `with limiter.acquire(key, timeout=...)`, asyncio kodunda `async with limiter.acquire(key)` kullan. Python 3.11 ve üstünde `asyncio.timeout(...)` ile korunan iş dahil tüm asenkron bloğa süre sınırı koyabilirsin.
 - `acquire_nowait(key)` iki sürümde de bir boolean döndürür. Başarılıysa `finally` bloğunda `release(key)` ya da `await release(key)` ile izni geri ver.
 - `stats()` ve `key_stats(key)` ile anlık aktif çalışan ve bekleyen sayılarını okuyabilirsin.
-- `close()` / `await aclose()` kapanış sonrasında bekleyen yeni talepleri kapatır.
+- `close()` / `await aclose()` yeni izin taleplerini reddeder ve bekleyenleri uyandırır. Asenkron kapanış, bekleyen izin talepleri sonuçlandığında tamamlanır. Bu talepleri yapan görevler çalışmaya devam edebilir.
 
 ```python
 from flowcoord import KeyedConcurrencyLimiter
@@ -56,6 +56,7 @@ Eşzamanlılık ("aynı anda kaç iş?") yerine **zaman penceresi içindeki hız
   - **`max_keys` bellek koruması:** Saldırı veya rastgele UUID'li anahtarlar geldiğinde sözlüğün sınırsız büyüyüp RAM doldurmasını engeller. Sınır dolduğunda süresi dolmuş boş kovaları temizler (`prune()`); hala doluysa yeni anahtarı reddeder.
 - `try_acquire(key) -> bool`: Beklemeden token alır veya `False` döner.
 - `acquire(key, timeout=...)` / `await acquire(key)`: Yeterli token oluşana kadar bekler.
+- `await aclose()` bekleyen token taleplerini uyandırır ve sonuçlanmalarını bekler. Çağıran görevler kapanış hatasını işledikten sonra çalışmaya devam edebilir.
 
 [Yukarı dön](#konu-dizini)
 

@@ -13,9 +13,79 @@ from flowcoord.async_concurrency import (
     AsyncKeyedRateLimiter,
     AsyncSingleFlight,
 )
+from flowcoord.observability import OperationStats
 
 
 class AsyncCoordinationEdgeTests(unittest.IsolatedAsyncioTestCase, _AsyncValueMixin):
+    async def test_limiter_close_drains_acquisitions_without_joining_callers(self):
+        for limiter in (AsyncKeyedConcurrencyLimiter(1), AsyncKeyedRateLimiter(0.1, burst=1)):
+            with self.subTest(limiter=type(limiter).__name__):
+                self.assertTrue(
+                    limiter.try_acquire("key")
+                    if isinstance(limiter, AsyncKeyedRateLimiter)
+                    else limiter.acquire_nowait("key")
+                )
+                rejected = asyncio.Event()
+                close_finished = asyncio.Event()
+
+                async def wait_and_recover():
+                    with self.assertRaisesRegex(RuntimeError, "closed"):
+                        if isinstance(limiter, AsyncKeyedRateLimiter):
+                            await limiter.acquire("key")
+                        else:
+                            async with limiter.acquire("key"):
+                                self.fail("closed limiter granted a permit")
+                    rejected.set()
+                    await close_finished.wait()
+
+                caller = asyncio.create_task(wait_and_recover())
+                await asyncio.sleep(0)
+                self.assertEqual(limiter.stats().waiters, 1)
+                closing = asyncio.create_task(limiter.aclose())
+                try:
+                    await asyncio.wait_for(rejected.wait(), timeout=2)
+                    done, _ = await asyncio.wait({closing}, timeout=1)
+                    self.assertIn(closing, done, "close waited for the caller's unrelated work")
+                    self.assertFalse(caller.done())
+                    self.assertEqual(limiter.stats().waiters, 0)
+                finally:
+                    close_finished.set()
+                    await asyncio.gather(closing, caller)
+                    if isinstance(limiter, AsyncKeyedConcurrencyLimiter):
+                        await limiter.release("key")
+
+    async def test_observer_failure_does_not_leak_a_permit(self):
+        class BrokenObserver(OperationStats):
+            def record(self, *args, **kwargs):
+                raise OSError("observer failed")
+
+        limiter = AsyncKeyedConcurrencyLimiter(1, observer=BrokenObserver())
+        with self.assertRaisesRegex(OSError, "observer failed"):
+            async with limiter.acquire("key"):
+                self.fail("observer failed before the permit body")
+        self.assertEqual(limiter.stats().active, 0)
+        self.assertTrue(limiter.acquire_nowait("key"))
+        await limiter.release("key")
+        await limiter.aclose()
+
+    async def test_permit_reentry_is_rejected_while_acquisition_is_pending(self):
+        limiter = AsyncKeyedConcurrencyLimiter(1)
+        async with limiter.acquire("key"):
+            permit = limiter.acquire("key")
+            pending = asyncio.create_task(permit.__aenter__())
+            await asyncio.sleep(0)
+            try:
+                self.assertEqual(limiter.stats().waiters, 1)
+                with self.assertRaisesRegex(RuntimeError, "only be entered once"):
+                    await asyncio.wait_for(permit.__aenter__(), timeout=1)
+            finally:
+                pending.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await pending
+        async with permit:
+            self.assertEqual(limiter.stats().active, 1)
+        await limiter.aclose()
+
     async def test_limiter_nowait_per_key_and_rate_key_capacity_pruning(self):
         limiter = AsyncKeyedConcurrencyLimiter[str](1)
         self.assertTrue(limiter.acquire_nowait("a"))
