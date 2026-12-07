@@ -133,6 +133,7 @@ class AsyncLoopPortal:
         self._thread: threading.Thread | None = None
         self._startup_error: BaseException | None = None
         self._futures: set[concurrent.futures.Future[Any]] = set()
+        self._shutdown_requested: set[asyncio.Task[Any]] = set()
         self._closing = False
         self._stopping = False
         self._closed = False
@@ -300,8 +301,25 @@ class AsyncLoopPortal:
         remaining = None if end is None else max(0.0, end - time.monotonic())
         thread.join(remaining)
         if thread.is_alive():
-            self._restore_close_state()
             raise TimeoutError(timeout_message)
+
+    def _finish_cancelled_task(self, task: asyncio.Task[Any]) -> None:
+        self._shutdown_requested.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    async def _cancel_owned_tasks(self) -> None:
+        current = asyncio.current_task()
+        tasks = tuple(task for task in asyncio.all_tasks() if task is not current)
+        requested = self._shutdown_requested
+        for task in tasks:
+            if task not in requested:
+                requested.add(task)
+                task.add_done_callback(self._finish_cancelled_task)
+                task.cancel()
+        if tasks:
+            # A close timeout cancels the waiter, not the tasks' cancellation cleanup.
+            await asyncio.wait(tasks)
 
     def close(self, timeout: float | None = None) -> None:
         """Cancel portal tasks and stop only after they have actually finished."""
@@ -329,7 +347,6 @@ class AsyncLoopPortal:
             if starting:
                 remaining = None if end is None else max(0.0, end - time.monotonic())
                 if not self._ready.wait(remaining):
-                    self._restore_close_state()
                     raise TimeoutError("AsyncLoopPortal event loop has not started")
 
             with self._lock:
@@ -366,16 +383,13 @@ class AsyncLoopPortal:
                     self._thread = None
                 return
 
-            async def cancel_owned_tasks() -> None:
-                current = asyncio.current_task()
-                tasks = tuple(task for task in asyncio.all_tasks(loop) if task is not current)
-                for task in tasks:
-                    task.cancel()
-                if tasks:
-                    await asyncio.gather(*tasks, return_exceptions=True)
-
             while True:
-                shutdown = asyncio.run_coroutine_threadsafe(cancel_owned_tasks(), loop)
+                operation = self._cancel_owned_tasks()
+                try:
+                    shutdown = asyncio.run_coroutine_threadsafe(operation, loop)
+                except BaseException:
+                    operation.close()
+                    raise
                 try:
                     remaining = None if end is None else max(0.0, end - time.monotonic())
                     shutdown.result(timeout=remaining)
@@ -383,20 +397,18 @@ class AsyncLoopPortal:
                     remaining = None if end is None else end - time.monotonic()
                     if remaining is None or remaining > 0:
                         continue
-                    self._restore_close_state()
                     raise TimeoutError(
                         "AsyncLoopPortal shutdown was cancelled; loop ownership was retained"
                     ) from error
                 except concurrent.futures.TimeoutError as error:
                     shutdown.cancel()
-                    self._restore_close_state()
                     raise TimeoutError(
                         "AsyncLoopPortal tasks remain active; loop ownership was retained"
                     ) from error
                 break
+            loop.call_soon_threadsafe(loop.stop)
             with self._lock:
                 self._stopping = True
-            loop.call_soon_threadsafe(loop.stop)
             self._join_thread(
                 thread,
                 end,
@@ -407,6 +419,9 @@ class AsyncLoopPortal:
                 self._closing = False
                 self._loop = None
                 self._thread = None
+        except BaseException:
+            self._restore_close_state()
+            raise
         finally:
             self._close_lock.release()
 

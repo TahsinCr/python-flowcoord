@@ -14,6 +14,78 @@ from flowcoord.errors import AsyncLoopPortalClosedError
 
 
 class ThreadBridgeTests(unittest.TestCase):
+    def test_close_retries_without_interrupting_owned_cancellation_cleanup(self):
+        portal = AsyncLoopPortal().start()
+        started, cleaning, cleaned = (threading.Event() for _ in range(3))
+        release = asyncio.Event()
+
+        async def operation():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaning.set()
+                await release.wait()
+                cleaned.set()
+
+        future = portal.submit(operation)
+        try:
+            self.assertTrue(started.wait(2))
+            for _ in range(2):
+                with self.assertRaisesRegex(TimeoutError, "tasks remain active"):
+                    portal.close(timeout=0.2)
+                self.assertTrue(cleaning.wait(2))
+                self.assertTrue(portal.running)
+                self.assertFalse(future.done())
+        finally:
+            portal._loop.call_soon_threadsafe(release.set)
+            portal.close(timeout=2)
+        self.assertTrue(cleaned.is_set())
+
+    def test_close_can_retry_after_shutdown_enqueue_is_rejected(self):
+        with AsyncLoopPortal() as portal:
+            captured = []
+
+            def reject(operation, _loop):
+                captured.append(operation)
+                raise MemoryError("shutdown enqueue failed")
+
+            try:
+                with (
+                    patch("asyncio.run_coroutine_threadsafe", side_effect=reject),
+                    self.assertRaises(MemoryError),
+                ):
+                    portal.close(timeout=1)
+                self.assertTrue(portal.running)
+                self.assertIsNone(captured[0].cr_frame)
+            finally:
+                for operation in captured:
+                    operation.close()
+
+    def test_close_can_retry_after_stop_enqueue_is_rejected(self):
+        portal = AsyncLoopPortal().start()
+        loop = portal._loop
+        assert loop is not None
+        submit = loop.call_soon_threadsafe
+
+        def reject_stop(callback, *args, **kwargs):
+            if callback == loop.stop:
+                raise MemoryError("stop enqueue failed")
+            return submit(callback, *args, **kwargs)
+
+        try:
+            with (
+                patch.object(loop, "call_soon_threadsafe", side_effect=reject_stop),
+                self.assertRaises(MemoryError),
+            ):
+                portal.close(timeout=1)
+            self.assertTrue(portal.running)
+            self.assertEqual(portal.call(asyncio.sleep, 0, result=3, timeout=1), 3)
+        finally:
+            if not portal.running and loop.is_running():
+                submit(loop.stop)
+            portal.close(timeout=2)
+
     def test_close_timeout_includes_waiting_for_another_close(self):
         portal = AsyncLoopPortal().start()
         try:
