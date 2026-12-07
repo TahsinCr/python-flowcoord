@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Reject resource-scope self-close during eager cleanup.
 - Honor portal close deadlines under contention and release capacity and coroutine ownership on rejected submissions.
 - Sample the synchronous rate-limiter clock under the lock when evaluating bucket refill and key capacity.
 - Drain pending async limiter acquisitions without waiting for caller tasks, and keep permits consistent after concurrent entry or observer failure.

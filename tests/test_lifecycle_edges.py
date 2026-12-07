@@ -17,6 +17,24 @@ from flowcoord.observability import OperationStats
 
 
 class AsyncCoordinationEdgeTests(unittest.IsolatedAsyncioTestCase, _AsyncValueMixin):
+    @unittest.skipUnless(hasattr(asyncio, "eager_task_factory"), "requires Python 3.12+")
+    async def test_eager_resource_cleanup_cannot_reenter_its_scope(self):
+        scope = AsyncResourceScope()
+        loop = asyncio.get_running_loop()
+        factory = loop.get_task_factory()
+
+        async def cleanup():
+            with self.assertRaisesRegex(RuntimeError, "cannot wait for its own scope"):
+                await scope.aclose()
+
+        scope.defer(cleanup)
+        loop.set_task_factory(asyncio.eager_task_factory)
+        try:
+            await scope.aclose()
+        finally:
+            loop.set_task_factory(factory)
+        self.assertEqual(scope.pending_cleanup(), 0)
+
     def test_first_loop_claim_rejects_a_concurrent_loop(self):
         both_read = threading.Barrier(2, timeout=3)
         reader = threading.local()

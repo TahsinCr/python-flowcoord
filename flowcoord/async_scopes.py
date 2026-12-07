@@ -57,6 +57,8 @@ class AsyncResourceScope(_BaseResourceScope):
         return self._pending_cleanup()
 
     async def _run_cleanups(self) -> list[BaseException]:
+        # Publish ownership before eager task execution can enter user cleanup.
+        self._cleanup = asyncio.current_task()
         pending = self._take_pending()
         failed: list[_ResourceEntry] = []
         errors: list[BaseException] = []
