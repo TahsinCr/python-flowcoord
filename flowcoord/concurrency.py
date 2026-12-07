@@ -197,12 +197,13 @@ class KeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
     def acquire(self, key: K, timeout: float | None = None) -> None:
         """Wait for one token. A caller timeout does not consume a token."""
         timeout = validate_nonnegative_timeout(timeout, name="rate limit timeout")
-        started = time.monotonic()
+        observer = self._observer
+        started = time.monotonic() if timeout is not None or observer is not None else 0.0
         deadline = None if timeout is None else started + timeout
         with self._lock:
             if self._closed:
                 raise RuntimeError("KeyedRateLimiter is closed")
-            entry = self._entry(key, started)
+            entry = self._entry(key, time.monotonic())
             if not entry.waiters and entry.tokens >= 1.0:
                 entry.tokens -= 1.0
                 waiting = 0
@@ -229,8 +230,8 @@ class KeyedRateLimiter(_BaseKeyedRateLimiter[K, _RateEntry]):
                 finally:
                     entry.waiters -= 1
                     self._prune(key, entry)
-        if self._observer is not None:
-            self._observer.record(
+        if observer is not None:
+            observer.record(
                 "keyed_rate.acquire", elapsed=time.monotonic() - started, queue_depth=waiting
             )
 

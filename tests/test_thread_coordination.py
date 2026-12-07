@@ -9,6 +9,10 @@ import time
 import unittest
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from _support import ManualClock
 
 from flowcoord import (
     KeyedConcurrencyLimiter,
@@ -22,6 +26,31 @@ from flowcoord import (
 
 
 class ThreadCoordinationTests(unittest.TestCase):
+    def test_rate_acquire_uses_fresh_bucket_time_after_waiting_for_lock(self):
+        clock = ManualClock()
+        limiter = KeyedRateLimiter(1, burst=1, max_keys=1)
+        original_lock = limiter._lock
+        attempted = threading.Event()
+
+        class ObservedLock:
+            def __enter__(self):
+                attempted.set()
+                original_lock.acquire()
+
+            def __exit__(self, *_args):
+                original_lock.release()
+
+        with patch("flowcoord.concurrency.time", SimpleNamespace(monotonic=clock)):
+            self.assertTrue(limiter.try_acquire("old"))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with original_lock, patch.object(limiter, "_lock", ObservedLock()):
+                    pending = pool.submit(limiter.acquire, "new", 5)
+                    self.assertTrue(attempted.wait(2))
+                    clock.advance(2)
+                pending.result(timeout=2)
+            self.assertEqual(limiter.available("new"), 0.0)
+            self.assertEqual(limiter.available("old"), 1.0)
+
     def wait_until(self, predicate):
         end = time.monotonic() + 2
         while not predicate():
